@@ -247,20 +247,31 @@ def get_ingestion_status(db: Session) -> dict[str, Any]:
     }
 
 
-def backfill_vectors(db: Session) -> dict[str, Any]:
-    """Rebuild the derived Chroma index from MySQL articles."""
+def backfill_vectors(db: Session, reset: bool = True) -> dict[str, Any]:
+    """Rebuild the derived vector index from MySQL articles.
+
+    Point ids are deterministic, so with reset=False a re-run only fills in
+    what is missing — the safe default for long, rate-limited backfills.
+    """
     articles = ArticleRepository.get_all(db)
-    vector_store.reset_collection()
+    if reset:
+        vector_store.reset_collection()
     indexed = 0
     chunks = 0
     errors: list[str] = []
 
-    for article in articles:
-        try:
-            chunks += vector_store.index_article(article)
-            indexed += 1
-        except Exception as exc:
-            errors.append(f"{article.id}: {exc}")
+    if hasattr(vector_store, "index_articles"):
+        stats = vector_store.index_articles(articles)
+        indexed = stats["indexed"]
+        chunks = stats["chunks"]
+        errors = stats["errors"]
+    else:
+        for article in articles:
+            try:
+                chunks += vector_store.index_article(article)
+                indexed += 1
+            except Exception as exc:
+                errors.append(f"{article.id}: {exc}")
 
     return {
         "total_articles": len(articles),

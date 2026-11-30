@@ -7,7 +7,10 @@ backend/.venv/
 __pycache__/
 *.py[cod]
 backend/newsense.db
+backend/newsense.db.backup
 backend/chroma_data/
+backend/research_chroma_data/
+backend/cleaned_embeddings/
 .migration_runtime/
 .azure-config/
 .azure-migration-deps/

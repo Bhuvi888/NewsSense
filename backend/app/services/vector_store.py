@@ -1,8 +1,6 @@
 import logging
 import uuid
 
-import chromadb
-
 from app.config import settings
 from app.services.chunking_service import chunk_article
 from app.services.embedding_service import embedding_service
@@ -13,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 class ChromaVectorStore:
     def __init__(self, collection_name: str, embedding_service):
+        import chromadb
+
         self.embedding_service = embedding_service
         self.collection_name = collection_name
         if settings.chroma_host:
@@ -375,37 +375,128 @@ class QdrantVectorStore:
     def _build_chunks(self, article) -> list[str]:
         return chunk_article(article.content) if article.content else []
 
+    def _build_point(
+        self,
+        article,
+        chunk_index: int,
+        chunk: str,
+        embedding: list[float],
+    ):
+        from qdrant_client import models
+
+        published_str = (
+            article.published_at.isoformat() if article.published_at else ""
+        )
+        return models.PointStruct(
+            id=str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"{article.id}_chunk_{chunk_index}",
+                )
+            ),
+            vector=embedding,
+            payload={
+                "document": chunk,
+                "article_id": str(article.id),
+                "chunk_index": chunk_index,
+                "title": article.title or "",
+                "source": article.source or "",
+                "source_url": article.source_url or "",
+                "category": article.category or "",
+                "published_at": published_str,
+            },
+        )
+
     def index_article(self, article) -> int:
         chunks = self._build_chunks(article)
         if not chunks:
             raise ValueError(f"Article {article.id} has no content to index.")
 
-        from qdrant_client import models
-
         embeddings = self.embedding_service.embed_documents(chunks)
         self._ensure_collection(len(embeddings[0]))
-        published_str = (
-            article.published_at.isoformat() if article.published_at else ""
-        )
         points = [
-            models.PointStruct(
-                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{article.id}_chunk_{i}")),
-                vector=embeddings[i],
-                payload={
-                    "document": chunk,
-                    "article_id": str(article.id),
-                    "chunk_index": i,
-                    "title": article.title or "",
-                    "source": article.source or "",
-                    "source_url": article.source_url or "",
-                    "category": article.category or "",
-                    "published_at": published_str,
-                },
-            )
-            for i, chunk in enumerate(chunks)
+            self._build_point(article, index, chunk, embeddings[index])
+            for index, chunk in enumerate(chunks)
         ]
         self.client.upsert(collection_name=self.collection_name, points=points)
         return len(points)
+
+    def index_articles(self, articles, batch_size: int = 64) -> dict:
+        """Embed and upsert many articles while keeping embedding calls batched."""
+        indexed = 0
+        chunks_total = 0
+        errors: list[str] = []
+        pending: list[tuple] = []
+        pending_chunks = 0
+
+        def flush() -> None:
+            nonlocal indexed, chunks_total
+            if not pending:
+                return
+
+            rows = [
+                (article, chunk_index, chunk)
+                for article, chunks in pending
+                for chunk_index, chunk in enumerate(chunks)
+            ]
+            try:
+                vectors = self.embedding_service.embed_documents(
+                    [chunk for _, _, chunk in rows]
+                )
+                self._ensure_collection(len(vectors[0]))
+                points = [
+                    self._build_point(article, chunk_index, chunk, vector)
+                    for (article, chunk_index, chunk), vector in zip(
+                        rows, vectors
+                    )
+                ]
+                self.client.upsert(
+                    collection_name=self.collection_name,
+                    points=points,
+                )
+            except Exception as exc:
+                # Fanning out into one call per article only makes a
+                # throttled provider worse; leave it to the resumeable rerun.
+                if "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc).upper():
+                    errors.append(
+                        f"{len(pending)} articles: rate limited, rerun to fill"
+                    )
+                else:
+                    # A failed batch is retried per article so one bad
+                    # document does not lose the other 63.
+                    for article, _chunks in pending:
+                        try:
+                            article_chunks = self.index_article(article)
+                        except Exception as article_exc:
+                            errors.append(f"{article.id}: {article_exc}")
+                        else:
+                            indexed += 1
+                            chunks_total += article_chunks
+            else:
+                indexed += len(pending)
+                chunks_total += len(rows)
+            pending.clear()
+
+        for article in articles:
+            chunks = self._build_chunks(article)
+            if not chunks:
+                errors.append(f"{article.id}: no content to index")
+                continue
+
+            pending.append((article, chunks))
+            pending_chunks += len(chunks)
+
+            if pending_chunks >= batch_size:
+                flush()
+                pending_chunks = 0
+
+        flush()
+
+        return {
+            "indexed": indexed,
+            "chunks": chunks_total,
+            "errors": errors,
+        }
 
     def count(self) -> int:
         if not self.client.collection_exists(self.collection_name):

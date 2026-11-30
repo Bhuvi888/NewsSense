@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_recycle: int = 1800
+    admin_token: str = ""
     chroma_persist_directory: str = "./chroma_data"
     chroma_host: str = ""
     chroma_port: int = 8000
@@ -23,6 +24,10 @@ class Settings(BaseSettings):
     qdrant_url: str = ""
     qdrant_api_key: str = ""
     qdrant_collection_name: str = "newsense_articles_bge"
+    embedding_provider: str = "local"
+    embedding_model_name: str = "BAAI/bge-base-en-v1.5"
+    embedding_dimensions: int = 768
+    gemini_embedding_model: str = "gemini-embedding-001"
     gemini_api_key: str = ""
     groq_api_key: str = ""
     groq_api_keys: str = ""

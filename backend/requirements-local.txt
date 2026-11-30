@@ -1,0 +1,7 @@
+-r requirements.txt
+# Local-only extras: in-process BGE embeddings plus the legacy vector stores.
+# Production uses EMBEDDING_PROVIDER=gemini and VECTOR_STORE_BACKEND=qdrant and
+# does not install these (torch alone needs more RAM than the free host has).
+sentence-transformers
+chromadb==0.6.3
+azure-search-documents>=11.6.0

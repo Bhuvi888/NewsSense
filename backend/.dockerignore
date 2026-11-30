@@ -3,6 +3,9 @@
 __pycache__
 *.py[cod]
 chroma_data
+research_chroma_data
+cleaned_embeddings
 newsense.db
+newsense.db.backup
 evaluation
 .git

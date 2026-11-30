@@ -1,0 +1,32 @@
+name: Scheduled ingestion
+
+on:
+  schedule:
+    # 21:30 UTC daily (03:00 IST). GitHub may start scheduled runs late.
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger ingestion
+        env:
+          API_BASE: ${{ vars.NEWSENSE_API_BASE }}
+          ADMIN_TOKEN: ${{ secrets.NEWSENSE_ADMIN_TOKEN }}
+        run: |
+          if [ -z "$API_BASE" ] || [ -z "$ADMIN_TOKEN" ]; then
+            echo "Set the NEWSENSE_API_BASE variable and NEWSENSE_ADMIN_TOKEN secret first." >&2
+            exit 1
+          fi
+
+          # Wakes the sleeping free-tier instance, then returns 202
+          # immediately; the run continues in a background task.
+          curl -fsS --max-time 300 \
+            -X POST "${API_BASE%/}/api/ingestion/run" \
+            -H "X-Admin-Token: ${ADMIN_TOKEN}" \
+            -H "Content-Type: application/json"

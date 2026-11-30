@@ -8,6 +8,13 @@ class Base(DeclarativeBase):
     pass
 
 
+def normalize_database_url(url: str) -> str:
+    """A bare mysql:// URL makes SQLAlchemy import MySQLdb; this app ships PyMySQL."""
+    if url.startswith("mysql://"):
+        return "mysql+pymysql://" + url[len("mysql://") :]
+    return url
+
+
 engine_kwargs = {
     "pool_pre_ping": True,
     "pool_recycle": settings.db_pool_recycle,
@@ -25,7 +32,10 @@ else:
         max_overflow=settings.db_max_overflow,
     )
 
-engine = create_engine(settings.database_url, **engine_kwargs)
+engine = create_engine(
+    normalize_database_url(settings.database_url),
+    **engine_kwargs,
+)
 
 SessionLocal = sessionmaker(
     autocommit=False,

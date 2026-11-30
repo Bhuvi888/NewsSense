@@ -1,0 +1,29 @@
+name: Keep API awake
+
+# Render's free web service spins down after 15 minutes without traffic and
+# then takes ~60s to wake. The free plan includes 750 instance-hours/month,
+# enough for one always-awake service (744 hours in the longest month).
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Ping health endpoint
+        env:
+          API_BASE: ${{ vars.NEWSENSE_API_BASE }}
+        run: |
+          if [ -z "$API_BASE" ]; then
+            echo "Set the NEWSENSE_API_BASE repository variable first." >&2
+            exit 1
+          fi
+
+          curl -fsS --max-time 120 "${API_BASE%/}/api/health" \
+            || echo "Ping failed (instance may be waking)."

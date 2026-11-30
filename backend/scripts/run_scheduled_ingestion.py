@@ -16,7 +16,8 @@ def main() -> int:
 
     print(json.dumps(stats, default=str))
 
-    # A non-zero exit lets Azure mark the execution as failed and retry it.
+    # A non-zero exit lets the scheduler mark the execution as failed and
+    # retry it.
     if stats["errors"]:
         print("Ingestion completed with errors; requesting a retry.", file=sys.stderr)
         return 1
