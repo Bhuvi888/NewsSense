@@ -29,5 +29,5 @@ typing-inspection==0.4.2
 typing_extensions==4.15.0
 uvicorn==0.48.0
 qdrant-client==1.19.1
-google-genai==5.6.0
+google-genai==2.25.0
 openai>=1.109.0
