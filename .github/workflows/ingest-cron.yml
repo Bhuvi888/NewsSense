@@ -12,6 +12,7 @@ permissions:
 jobs:
   trigger:
     runs-on: ubuntu-latest
+    environment: "main - newsense-api"
 
     steps:
       - name: Trigger ingestion

@@ -3,10 +3,19 @@ import uuid
 
 from app.config import settings
 from app.services.chunking_service import chunk_article
-from app.services.embedding_service import embedding_service
+from app.services.embedding_service import (
+    EmbeddingQuotaExhausted,
+    embedding_service,
+)
 
 
 logger = logging.getLogger(__name__)
+
+
+def _point_id(article_id, chunk_index: int) -> str:
+    return str(
+        uuid.uuid5(uuid.NAMESPACE_URL, f"{article_id}_chunk_{chunk_index}")
+    )
 
 
 class ChromaVectorStore:
@@ -388,12 +397,7 @@ class QdrantVectorStore:
             article.published_at.isoformat() if article.published_at else ""
         )
         return models.PointStruct(
-            id=str(
-                uuid.uuid5(
-                    uuid.NAMESPACE_URL,
-                    f"{article.id}_chunk_{chunk_index}",
-                )
-            ),
+            id=_point_id(article.id, chunk_index),
             vector=embedding,
             payload={
                 "document": chunk,
@@ -421,9 +425,34 @@ class QdrantVectorStore:
         self.client.upsert(collection_name=self.collection_name, points=points)
         return len(points)
 
-    def index_articles(self, articles, batch_size: int = 64) -> dict:
+    def existing_point_ids(self) -> set[str]:
+        if not self.client.collection_exists(self.collection_name):
+            return set()
+
+        ids: set[str] = set()
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=self.collection_name,
+                limit=1000,
+                offset=offset,
+                with_payload=False,
+                with_vectors=False,
+            )
+            ids.update(str(point.id) for point in points)
+            if offset is None:
+                break
+        return ids
+
+    def index_articles(
+        self,
+        articles,
+        batch_size: int = 64,
+        skip_ids: set[str] | None = None,
+    ) -> dict:
         """Embed and upsert many articles while keeping embedding calls batched."""
         indexed = 0
+        skipped = 0
         chunks_total = 0
         errors: list[str] = []
         pending: list[tuple] = []
@@ -454,6 +483,8 @@ class QdrantVectorStore:
                     collection_name=self.collection_name,
                     points=points,
                 )
+            except EmbeddingQuotaExhausted:
+                raise
             except Exception as exc:
                 # Fanning out into one call per article only makes a
                 # throttled provider worse; leave it to the resumeable rerun.
@@ -483,6 +514,14 @@ class QdrantVectorStore:
                 errors.append(f"{article.id}: no content to index")
                 continue
 
+            if skip_ids:
+                point_ids = {
+                    _point_id(article.id, index) for index in range(len(chunks))
+                }
+                if point_ids <= skip_ids:
+                    skipped += 1
+                    continue
+
             pending.append((article, chunks))
             pending_chunks += len(chunks)
 
@@ -494,6 +533,7 @@ class QdrantVectorStore:
 
         return {
             "indexed": indexed,
+            "skipped": skipped,
             "chunks": chunks_total,
             "errors": errors,
         }

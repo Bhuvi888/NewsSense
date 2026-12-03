@@ -1,0 +1,5 @@
+
+STOPPED: Gemini embedding daily quota exhausted; it resets in about 16.8h. Progress is saved — rerun the backfill (without --reset) afterwards.
+Embedding provider: gemini (gemini-embedding-001)
+Vector backend: qdrant
+Reset collection: False

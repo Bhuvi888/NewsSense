@@ -254,15 +254,21 @@ def backfill_vectors(db: Session, reset: bool = True) -> dict[str, Any]:
     what is missing — the safe default for long, rate-limited backfills.
     """
     articles = ArticleRepository.get_all(db)
+    skip_ids = None
     if reset:
         vector_store.reset_collection()
+    elif hasattr(vector_store, "existing_point_ids"):
+        skip_ids = vector_store.existing_point_ids()
+
     indexed = 0
+    skipped = 0
     chunks = 0
     errors: list[str] = []
 
     if hasattr(vector_store, "index_articles"):
-        stats = vector_store.index_articles(articles)
+        stats = vector_store.index_articles(articles, skip_ids=skip_ids)
         indexed = stats["indexed"]
+        skipped = stats.get("skipped", 0)
         chunks = stats["chunks"]
         errors = stats["errors"]
     else:
@@ -276,6 +282,7 @@ def backfill_vectors(db: Session, reset: bool = True) -> dict[str, Any]:
     return {
         "total_articles": len(articles),
         "indexed": indexed,
+        "skipped": skipped,
         "chunks": chunks,
         "vector_count": vector_store.collection.count(),
         "errors": errors,

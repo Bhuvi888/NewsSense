@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.config import settings
 from app.database import SessionLocal
+from app.services.embedding_service import EmbeddingQuotaExhausted
 from app.services.ingestion_service import backfill_vectors
 
 
@@ -37,6 +38,9 @@ def main() -> None:
     db = SessionLocal()
     try:
         print(backfill_vectors(db, reset=args.reset))
+    except EmbeddingQuotaExhausted as exc:
+        print(f"\nSTOPPED: {exc}", file=sys.stderr)
+        sys.exit(2)
     finally:
         db.close()
 

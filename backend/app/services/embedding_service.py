@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 
 from app.config import settings
@@ -7,16 +8,26 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+class EmbeddingQuotaExhausted(RuntimeError):
+    """The provider's daily quota is spent; retrying only wastes more quota."""
+
+
 class EmbeddingService:
     QUERY_INSTRUCTION = (
         "Represent this sentence for searching relevant passages: "
     )
 
     GEMINI_BATCH_SIZE = 32
-    GEMINI_MAX_RETRIES = 5
-    # Free-tier quotas reset on a per-minute token window, so a short
-    # exponential backoff just burns retries.
-    GEMINI_RATE_LIMIT_WAIT = 61
+    GEMINI_MAX_RETRIES = 4
+    # A 429 asking us to wait this long means the per-day cap is gone. Every
+    # failed attempt still counts as a request, so retrying would just eat
+    # tomorrow's budget — abort and let the caller rerun later instead.
+    GEMINI_DAILY_WAIT_THRESHOLD = 15 * 60
+    # Free tier caps ~30k tokens/minute plus 100 requests/minute. Pausing
+    # between batches keeps us under both, so we never trip a 429 at all.
+    GEMINI_BATCH_PAUSE = 45
+    # Fallback when a 429 carries no retryDelay hint.
+    GEMINI_RATE_LIMIT_WAIT = 30
 
     def __init__(self, model_name: str, provider: str = "local"):
         self.model_name = model_name
@@ -66,6 +77,15 @@ class EmbeddingService:
             or "RESOURCE_EXHAUSTED" in text.upper()
         )
 
+    @staticmethod
+    def _retry_delay_seconds(exc: Exception) -> float | None:
+        """Extract the provider's retryDelay hint (e.g. '42.7s', '62505s')."""
+        match = re.search(
+            r"retryDelay['\"]?\s*:\s*['\"]?([0-9.]+)s",
+            str(exc),
+        )
+        return float(match.group(1)) if match else None
+
     def _gemini_embed(
         self,
         texts: list[str],
@@ -92,24 +112,45 @@ class EmbeddingService:
                     )
                     break
                 except Exception as exc:
+                    delay = self._retry_delay_seconds(exc)
+
+                    if (
+                        self._is_rate_limited(exc)
+                        and delay is not None
+                        and delay >= self.GEMINI_DAILY_WAIT_THRESHOLD
+                    ):
+                        raise EmbeddingQuotaExhausted(
+                            "Gemini embedding daily quota exhausted; it resets"
+                            f" in about {delay / 3600:.1f}h. Progress is saved —"
+                            " rerun the backfill (without --reset) afterwards."
+                        ) from exc
+
                     if attempt == self.GEMINI_MAX_RETRIES - 1:
                         raise
 
                     if self._is_rate_limited(exc):
-                        delay = self.GEMINI_RATE_LIMIT_WAIT
+                        # Wait out the exact window the provider reports.
+                        wait = (
+                            delay + 2
+                            if delay is not None
+                            else self.GEMINI_RATE_LIMIT_WAIT
+                        )
                     else:
-                        delay = min(60, 2 ** attempt * 2)
+                        wait = min(60, 2 ** attempt * 2)
                     logger.warning(
-                        "Gemini embedding failed (%s); retrying in %ss",
+                        "Gemini embedding failed (%s); retrying in %.0fs",
                         exc,
-                        delay,
+                        wait,
                     )
-                    time.sleep(delay)
+                    time.sleep(wait)
 
             vectors.extend(
                 self._normalize(embedding.values)
                 for embedding in result.embeddings
             )
+
+            if start + self.GEMINI_BATCH_SIZE < len(texts):
+                time.sleep(self.GEMINI_BATCH_PAUSE)
 
         return vectors
 
